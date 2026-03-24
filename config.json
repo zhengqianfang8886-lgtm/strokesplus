@@ -1,0 +1,14 @@
+{
+    "gestures": {
+        "Up": "key:ctrl+c",
+        "Down": "key:ctrl+v",
+        "Left": "key:alt+left",
+        "Right": "key:alt+right",
+        "Diagonal-DR": "key:delete",
+        "Inverted-V": "key:ctrl+a",
+        "L-Shape": "key:ctrl+w",
+        "Diagonal-UR": "key:f5"
+    },
+    "apps": {
+    }
+}
