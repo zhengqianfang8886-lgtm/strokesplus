@@ -30,7 +30,6 @@ EOF
 
 # ===== 复制程序 =====
 cp main.py "$BUILD_DIR/opt/$APP_NAME/"
-cp config.json "$BUILD_DIR/opt/$APP_NAME/"
 
 # 🌟 2. 新增：判断并复制图标文件
 ICON_SETTING="input-mouse" # 默认回退图标

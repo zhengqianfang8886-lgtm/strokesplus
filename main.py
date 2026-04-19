@@ -1,5 +1,4 @@
 import sys
-import json
 import math
 import subprocess
 import os
@@ -22,62 +21,59 @@ APP_ID = "strokesplus-linux-singleton"
 # ===== 模拟键盘控制器 =====
 kb = KeyboardController()
 
-# ===== 硬编码默认配置 (作为最后的保底) =====
-DEFAULT_CONFIG = {
+# ===== 手势与命令配置 (去除外部文件，直接在此处硬编码) =====
+CONFIG = {
     "gestures": {
         "U": "复制",
         "D": "粘贴",
-        "D-R": "删除",
-        "L": "终端",
+        "UL": "返回",
+        "UL-L": "返回",
+        "UL-U": "返回",
+        "U-UL": "返回",
+
+        # --- 删除手势容错 ---
+        "DR": "删除",
+        "DR-R": "删除",
+        "D-DR-R": "删除",  # 拐角圆滑时的识别结果
+
+        "L": "确认",
         "R": "向右",
 
-        # === 下面是完美还原 StrokesPlus 的全选手势 ===
-        "U-D": "全选",  # 你原本的：先上后下
-        "UR-DR-L": "全选",  # 👑 原版经典：画大写字母 A
-        "R-D-L-U": "全选",  # 👑 原版经典：顺时针画一个圆圈
-        "U-R-D-L": "全选"  # 画圆圈的另一种起笔习惯
+        "DL": "截图",
+        "DL-D": "截图",
+
+        # --- 全选手势容错 ---
+        "U-D": "全选",  # 直上直下
+
+        "U-UR-D": "全选",  # 稍微带点弧度的上回下
+        "U-UL-D": "全选",
+        "U-UR-DR": "全选",
+        "UR-DR": "全选",
+        "U-UR-D-DR": "全选",
+        "U-UR-DR-D": "全选",
+        "U-UR-R-DR": "全选",
+
+        # 顺时针/逆时针圆圈的多种写法容错
+        "R-D-L-U": "全选",
+        "R-DR-D-DL-L-UL-U": "全选",  # 极其圆滑的圆圈
+        "U-R-D-L": "全选",
+        "U-UR-R-DR-D-DL-L-UL": "全选",
+
+        # A 字形手势容错
+        "UR-DR-L": "全选",
+        "UR-R-DR-D-L": "全选"
     },
     "commands": {
         "复制": "copy",
         "粘贴": "paste",
         "删除": "delete",
+        "返回": "esc",
         "全选": "select_all",
-        "终端": "konsole",
-        "向右": "echo Right"
+        "确认": "enter",
+        "向右": "echo_right",
+        "截图": "print_screen"
     }
 }
-
-
-def get_config_paths():
-    user_config = os.path.expanduser("~/.config/strokesplus-linux/config.json")
-    sys_config = "/opt/strokesplus-linux/config.json"
-    return user_config, sys_config
-
-
-def load_config():
-    user_path, sys_path = get_config_paths()
-    if os.path.exists(user_path):
-        try:
-            with open(user_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
-
-    if os.path.exists(sys_path):
-        try:
-            with open(sys_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            os.makedirs(os.path.dirname(user_path), exist_ok=True)
-            with open(user_path, "w", encoding="utf-8") as f_out:
-                json.dump(data, f_out, indent=4, ensure_ascii=False)
-            return data
-        except Exception:
-            pass
-
-    return DEFAULT_CONFIG
-
-
-CONFIG = load_config()
 
 
 def execute_action(action_name):
@@ -86,19 +82,32 @@ def execute_action(action_name):
     try:
         if action_lower == "copy":
             with kb.pressed(Key.ctrl):
-                kb.press('c');
+                kb.press('c')
                 kb.release('c')
         elif action_lower == "paste":
             with kb.pressed(Key.ctrl):
-                kb.press('v');
+                kb.press('v')
                 kb.release('v')
         elif action_lower == "select_all":
             with kb.pressed(Key.ctrl):
-                kb.press('a');
+                kb.press('a')
                 kb.release('a')
         elif action_lower == "delete":
-            kb.press(Key.delete);
+            kb.press(Key.delete)
             kb.release(Key.delete)
+        elif action_lower == "enter":
+            kb.press(Key.enter)
+            kb.release(Key.enter)
+        elif action_lower == "print_screen":
+            kb.press(Key.print_screen)
+            kb.release(Key.print_screen)
+        elif action_lower == "esc":
+            kb.press(Key.esc)
+            kb.release(Key.esc)
+        elif action_lower == "echo_right":
+            with kb.pressed(Key.ctrl):
+                kb.press(Key.space)
+                kb.release(Key.space)
         else:
             subprocess.Popen(action, shell=True)
     except Exception as e:
@@ -108,7 +117,7 @@ def execute_action(action_name):
 def recognize_strokesplus(points):
     """
     顶级手势识别算法：基于 空间等距重采样 + 低通均值滤波 + 权重状态机防抖
-    (融合了 $1 Unistroke Recognizer 的预处理精髓 与 WGesture 的矢量抽取逻辑)
+    (增加了针对细微转折的容错率和灵敏度)
     """
     if len(points) < 5:
         return None
@@ -117,16 +126,13 @@ def recognize_strokesplus(points):
     def dist(p1, p2):
         return math.hypot(p2[0] - p1[0], p2[1] - p1[1])
 
-    # 1. 基础过滤：手势总长度太短直接舍弃 (过滤误触与原地点击)
+    # 1. 基础过滤：降低阈值，对短促手势更友好
     total_length = sum(dist(points[i - 1], points[i]) for i in range(1, len(points)))
-    if total_length < 30:
+    if total_length < 20:
         return None
 
-    # ==========================================
-    # 核心优化 1：空间等距重采样 (Spatial Resampling)
-    # 作用：彻底消除“鼠标回报率差异”和“划线快慢”带来的坐标点疏密不均问题。
-    # ==========================================
-    resample_len = max(2.0, total_length / 50.0)  # 动态步长，将轨迹均匀切割为约 50 段
+    # 2. 空间等距重采样：提高采样点密度
+    resample_len = max(1.5, total_length / 60.0)
     resampled = [points[0]]
     D = 0.0
     for i in range(1, len(points)):
@@ -143,12 +149,9 @@ def recognize_strokesplus(points):
     if len(resampled) < 3:
         resampled = points
 
-    # ==========================================
-    # 核心优化 2：局部低通均值滤波 (Moving Average)
-    # 作用：消除手腕生理颤抖、鼠标垫不平带来的锯齿微观毛刺。
-    # ==========================================
-    smoothed = []
-    window = 2  # 前后各 2 个点，共 5 点滑动窗口平滑
+    # 3. 局部低通均值滤波：减小窗口，保留转角细节
+    smoothed =[]
+    window = 1
     for i in range(len(resampled)):
         start = max(0, i - window)
         end = min(len(resampled), i + window + 1)
@@ -157,9 +160,7 @@ def recognize_strokesplus(points):
         avg_y = sum(p[1] for p in pts) / len(pts)
         smoothed.append((avg_x, avg_y))
 
-    # ==========================================
-    # 核心优化 3：八方向矢量量化
-    # ==========================================
+    # 4. 八方向矢量量化
     def get_direction(dx, dy):
         angle = math.degrees(math.atan2(dy, dx))
         if -22.5 <= angle < 22.5: return 'R'
@@ -172,28 +173,24 @@ def recognize_strokesplus(points):
         if -67.5 <= angle < -22.5: return 'UR'
         return None
 
-    # 提取方向流，使用固定步长(step)进一步忽略极其微小的方向漂移
-    raw_dirs = []
-    step = 3
+    raw_dirs =[]
+    step = 2  # 从 3 降到 2，捕捉更敏感的转折
     for i in range(0, len(smoothed) - step):
         dx = smoothed[i + step][0] - smoothed[i][0]
         dy = smoothed[i + step][1] - smoothed[i][1]
-        if math.hypot(dx, dy) > 1.0:
+        if math.hypot(dx, dy) > 0.8:  # 降低移动灵敏度
             d = get_direction(dx, dy)
             if d: raw_dirs.append(d)
 
     if not raw_dirs: return None
 
-    # ==========================================
-    # 核心优化 4：权重状态机 与 过渡角消除
-    # 作用：比如画直角 D 转 R 时，必然经过 DR。通过权重判断，抹除停留时间太短的过渡方向
-    # ==========================================
+    # 5. 权重状态机 与 过渡角消除
     compressed_dirs = []
     current_dir = raw_dirs[0]
     count = 0
 
-    # 允许的最短连续向量阈值 (低于此值的方向会被视为转角过渡或微小手抖并丢弃)
-    weight_threshold = max(3, len(raw_dirs) // 12)
+    # 降低权重阈值，使得短小的笔划也能被记录
+    weight_threshold = max(2, len(raw_dirs) // 30)
 
     for d in raw_dirs:
         if d == current_dir:
@@ -205,24 +202,25 @@ def recognize_strokesplus(points):
             current_dir = d
             count = 1
 
-    # 处理最后一段尾巴
     if count >= weight_threshold:
         if not compressed_dirs or compressed_dirs[-1] != current_dir:
             compressed_dirs.append(current_dir)
 
-    # ==========================================
-    # 核心优化 5：终极 A-B-A 模式纠错防抖
-    # 作用：容错手腕瞬间的无意识回勾 (比如 R-UR-R，会自动覆盖成纯净的 R)
-    # ==========================================
-    final_dirs = []
+    # 6. 终极 A-B-A 模式纠错防抖
+    final_dirs =[]
     for d in compressed_dirs:
         if len(final_dirs) >= 2 and final_dirs[-2] == d:
-            # 出现 A-B-A 夹心模式，撤销中间的错误变向
             final_dirs.pop()
         elif not final_dirs or final_dirs[-1] != d:
             final_dirs.append(d)
 
-    return "-".join(final_dirs) if final_dirs else None
+    result = "-".join(final_dirs) if final_dirs else None
+
+    # 【核心调试代码】在终端打印出你划出的手势，方便你定制
+    if result:
+        print(f"🖍️ 动作识别: {result}")
+
+    return result
 
 
 class MouseSignals(QtCore.QObject):
@@ -253,7 +251,7 @@ class GestureOverlay(QtWidgets.QWidget):
 
         self.buffer = QtGui.QPixmap(self.size())
         self.buffer.fill(QtCore.Qt.transparent)
-        self.points = []
+        self.points =[]
         self.fade_timer = QtCore.QTimer()
         self.fade_timer.timeout.connect(self.process_fade)
         self.current_opacity = 1.0
@@ -266,19 +264,16 @@ class GestureOverlay(QtWidgets.QWidget):
         self.setup_tray()
 
     def setup_tray(self):
-        # ⬇️ 新增修改：优先使用我们在 QApplication 设置好的全局程序图标 ⬇️
         icon = QtWidgets.qApp.windowIcon()
         if icon.isNull():
             icon = QtGui.QIcon.fromTheme("input-mouse", QtGui.QIcon.fromTheme("cursor-arrow"))
-        # ⬆️ ========================================================= ⬆️
 
         self.tray = QtWidgets.QSystemTrayIcon(icon, self)
         self.tray.setToolTip("StrokesPlus Linux (鼠标手势)")
 
-        # 托盘菜单
         menu = QtWidgets.QMenu()
 
-        title_action = menu.addAction(f"StrokesPlus v1.2")
+        title_action = menu.addAction(f"StrokesPlus v1.3")
         title_action.setEnabled(False)
         menu.addSeparator()
 
@@ -326,6 +321,8 @@ class GestureOverlay(QtWidgets.QWidget):
             self.fade_timer.start(15)
             execute_action(action_name)
         else:
+            if gesture:
+                print(f"⚠️ 未配置的手势: {gesture} (如果你想使用该手势，请将其添加到代码顶部的 CONFIG 中)")
             self.hide()
             self.points.clear()
 
@@ -392,7 +389,7 @@ class X11MouseInterceptor(QtCore.QThread):
             if disp.pending_events() == 0:
                 # 2. 队列为空时，不再 sleep 盲目死循环，而是让 OS 阻塞监听 Socket
                 # 设置 0.1 秒的超时时间，保证线程能够定期醒来检查 self._running 标志位从而优雅退出
-                readable, _, _ = select.select([x11_fd], [], [], 0.1)
+                readable, _, _ = select.select([x11_fd], [],[], 0.1)
 
                 if not readable:
                     # 超时未收到数据（过去 0.1 秒内鼠标没动静），继续下一轮循环
@@ -481,10 +478,12 @@ if __name__ == "__main__":
     interceptor = X11MouseInterceptor()
     interceptor.start()
 
+
     def cleanup():
         print("清理并退出...")
         interceptor.stop()
         interceptor.wait()
+
 
     app.aboutToQuit.connect(cleanup)
 
